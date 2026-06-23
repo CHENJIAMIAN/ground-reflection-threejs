@@ -214,25 +214,10 @@
       }
     }
 
-    function renderSingleObjectToTarget(renderer, target, camera, object) {
-      const tempScene = new THREE.Scene();
-      const oldAutoClear = renderer.autoClear;
-      tempScene.add(object);
-      renderer.setRenderTarget(target);
-      renderer.autoClear = false;
-      renderer.render(tempScene, camera);
-      renderer.autoClear = oldAutoClear;
-      tempScene.remove(object);
-    }
-
     const gaussianVertShader = `
       varying vec2 vUv;
       void main() {
-      #if defined(HORIZONTAL) && defined(FLIP_UV)
-          vUv = vec2(uv.x, 1.0-uv.y);
-      #else
           vUv = vec2(uv.x, uv.y);
-      #endif
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `;
@@ -256,43 +241,14 @@
           for (float x=-KERNEL_RADIUS; x<=KERNEL_RADIUS; x+=1.0) {
               float gauss = GAUSSIAN(x);
               vec4 texCol = texture2D(tDiffuse, GET_UV(x));
-          #ifdef HAS_ALPHA
-              texCol.rgb *= texCol.a;
-          #endif
               texColSum += texCol * gauss;
               gaussSum += gauss;
           }
-      #ifdef HAS_ALPHA
-          texColSum.rgb /= (texColSum.a == 0.0 ? 0.0001 : texColSum.a);
-      #endif
       #ifdef HORIZONTAL
           gl_FragColor = texColSum/gaussSum;
       #else
           gl_FragColor = texColSum/gaussSum * uColor;
       #endif
-      }
-    `;
-
-    const backgroundVertShader = `
-      uniform vec3 color1;
-      uniform vec3 color2;
-      varying vec2 vUv;
-      varying vec3 vColor;
-      void main() {
-          if (uv.y == 0.0)
-              vColor = color2;
-          else
-              vColor = color1;
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-      }
-    `;
-
-    const backgroundFragShader = `
-      varying vec3 vColor;
-      uniform float opacity;
-      void main() {
-          gl_FragColor = vec4(vColor, opacity);
       }
     `;
 
@@ -343,6 +299,7 @@
         this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
         this.groundCenter = new THREE.Vector3();
         this.isGroundCulled = false;
+        this.reflectionClearColor = new THREE.Color(0xd9 / 255, 0xe4 / 255, 0xef / 255);
         this.params = {
           color: new THREE.Color(1, 1, 1),
           alpha: 1,
@@ -375,20 +332,6 @@
         delete this.blurVMaterial.defines.HORIZONTAL;
         this.blurVMaterial.defines.KERNEL_SCALE_V = '0.0';
 
-        this.clearMaterial = new THREE.ShaderMaterial({
-          uniforms: {
-            color1: { value: new THREE.Vector3(0xd9 / 255, 0xe4 / 255, 0xef / 255) },
-            color2: { value: new THREE.Vector3(0xf2 / 255, 0xec / 255, 0xe3 / 255) },
-            opacity: { value: 1.0 },
-          },
-          vertexShader: backgroundVertShader,
-          fragmentShader: backgroundFragShader,
-          transparent: false,
-          depthTest: false,
-          depthWrite: false,
-          blending: THREE.NoBlending
-        });
-
         this.drawMaterial = new THREE.ShaderMaterial({
           uniforms: {
             tDiffuse: { value: null },
@@ -415,7 +358,6 @@
 
         this.blurHPass = new FullScreenPass(this.blurHMaterial);
         this.blurVPass = new FullScreenPass(this.blurVMaterial);
-        this.clearPass = new FullScreenPass(this.clearMaterial);
         this.drawPass = new FullScreenPass(this.drawMaterial);
         this.drawPass.scene.position.z = -0.999999;
         this.setSize(this.width, this.height);
@@ -487,17 +429,6 @@
 
       setFadeAngle(rad) {
         this.params.fadeAngle = rad;
-      }
-
-      getReflectionMatrix(plane) {
-        const n = plane.normal;
-        const c = plane.constant;
-        return new THREE.Matrix4().set(
-          1 - 2 * n.x * n.x, -2 * n.y * n.x, -2 * n.x * n.z, -2 * c * n.x,
-          -2 * n.x * n.y, 1 - 2 * n.y * n.y, -2 * n.y * n.z, -2 * c * n.y,
-          -2 * n.x * n.z, -2 * n.y * n.z, 1 - 2 * n.z * n.z, -2 * c * n.z,
-          0, 0, 0, 1
-        );
       }
 
       reflectPoint(point, plane) {
@@ -573,32 +504,21 @@
       postprocess() {
         if (this.isGroundCulled) return;
 
-        const blurRadius = Math.max(this.params.blurRadius, 0.0001);
-
         this.blurHMaterial.uniforms.tDiffuse.value = this.inTarget.texture;
         this.blurHPass.render(this.renderer, this.blurTarget);
 
         const oldTarget = this.renderer.getRenderTarget();
         const oldClear = this.renderer.getClearColor(new THREE.Color());
         const oldAlpha = this.renderer.getClearAlpha();
-        this.clearPass.render(this.renderer, this.outTarget);
+        this.renderer.setRenderTarget(this.outTarget);
+        this.renderer.setClearColor(this.reflectionClearColor, 1);
+        this.renderer.clear(true, false, false);
 
         this.blurVMaterial.uniforms.tDiffuse.value = this.blurTarget.texture;
         this.blurVMaterial.blending = THREE.NormalBlending;
         this.blurVPass.render(this.renderer, this.outTarget);
 
         this.renderer.setClearColor(oldClear, oldAlpha);
-        this.renderer.setRenderTarget(oldTarget);
-      }
-
-      renderGroundShadow(camera, shadowObject) {
-        if (this.isGroundCulled || !shadowObject) return;
-
-        const oldTarget = this.renderer.getRenderTarget();
-        const oldXr = this.renderer.xr.enabled;
-        this.renderer.xr.enabled = false;
-        renderSingleObjectToTarget(this.renderer, this.outTarget, camera, shadowObject);
-        this.renderer.xr.enabled = oldXr;
         this.renderer.setRenderTarget(oldTarget);
       }
 
@@ -626,55 +546,15 @@
         this.renderer.autoClear = oldAutoClear;
       }
 
-      render(scene, camera, hiddenObjects = [], shadowObject = null) {
+      render(scene, camera, hiddenObjects = []) {
         this.renderIntoReflection(scene, camera, hiddenObjects);
         this.postprocess();
-        this.renderGroundShadow(camera, shadowObject);
         this.renderReflection(camera, null);
       }
     }
 
     const reflection = new GroundReflection(renderer, window.innerWidth, window.innerHeight);
     reflection.setTransform(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
-
-    function createSoftShadowTexture(size = 512) {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const gradient = ctx.createRadialGradient(
-        size * 0.5,
-        size * 0.5,
-        size * 0.08,
-        size * 0.5,
-        size * 0.5,
-        size * 0.5
-      );
-      gradient.addColorStop(0.0, 'rgba(35, 41, 48, 0.28)');
-      gradient.addColorStop(0.45, 'rgba(35, 41, 48, 0.16)');
-      gradient.addColorStop(0.78, 'rgba(35, 41, 48, 0.05)');
-      gradient.addColorStop(1.0, 'rgba(35, 41, 48, 0.0)');
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, size, size);
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.needsUpdate = true;
-      return texture;
-    }
-
-    const softShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(16, 11),
-      new THREE.MeshBasicMaterial({
-        map: createSoftShadowTexture(),
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
-        opacity: 0.95
-      })
-    );
-    softShadow.rotation.x = -Math.PI / 2;
-    softShadow.position.set(0.5, 0.006, 0.2);
-    softShadow.renderOrder = -9;
     const controlsMap = {
       enabled: document.querySelector('#enabled'),
       alpha: document.querySelector('#alpha'),
@@ -724,7 +604,7 @@
       camera,
       controls,
       reflection,
-      objects: { floor, grid, box, cuboid, sphere, knot, cone, objectRoot, softShadow }
+      objects: { floor, grid, box, cuboid, sphere, knot, cone, objectRoot }
     };
 
     function animate() {
@@ -736,7 +616,6 @@
       knot.rotation.y = t * 0.45;
       cone.rotation.y = -t * 0.4;
       objectRoot.rotation.y = Math.sin(t * 0.18) * 0.08;
-      softShadow.material.opacity = 0.84 + Math.sin(t * 0.55) * 0.03;
 
       controls.update();
       renderer.setRenderTarget(null);
@@ -745,7 +624,7 @@
       renderer.render(scene, camera);
 
       if (controlsMap.enabled.checked) {
-        reflection.render(scene, camera, [floor, grid], softShadow);
+        reflection.render(scene, camera, [floor, grid]);
       }
 
       requestAnimationFrame(animate);
