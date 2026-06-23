@@ -500,6 +500,16 @@
         );
       }
 
+      reflectPoint(point, plane) {
+        const distance = plane.distanceToPoint(point);
+        return point.clone().addScaledVector(plane.normal, -2 * distance);
+      }
+
+      reflectVector(vector, plane) {
+        const scale = 2 * vector.dot(plane.normal);
+        return vector.clone().addScaledVector(plane.normal, -scale).normalize();
+      }
+
       updateCamera(camera) {
         const camTarget = this.groundCenter;
         const camDir = camera.position.clone().sub(camTarget).normalize();
@@ -521,14 +531,20 @@
         );
         this.blurVMaterial.uniforms.uColor.value.copy(this.blurHMaterial.uniforms.uColor.value);
 
-        const reflectionMatrix = this.getReflectionMatrix(this.groundPlane);
         this.reflCamera = camera.clone();
-        this.reflCamera.updateMatrix();
-        this.reflCamera.applyMatrix4(reflectionMatrix);
+        const viewDir = new THREE.Vector3();
+        camera.getWorldDirection(viewDir);
+        const target = camera.position.clone().add(viewDir);
+        const reflectedPosition = this.reflectPoint(camera.position, this.groundPlane);
+        const reflectedTarget = this.reflectPoint(target, this.groundPlane);
+        const reflectedUp = this.reflectVector(camera.up.clone().transformDirection(camera.matrixWorld), this.groundPlane);
+
+        this.reflCamera.position.copy(reflectedPosition);
+        this.reflCamera.up.copy(reflectedUp);
+        this.reflCamera.lookAt(reflectedTarget);
         this.reflCamera.projectionMatrix.copy(camera.projectionMatrix);
-        this.reflCamera.projectionMatrix.elements[5] *= -1;
         this.reflCamera.projectionMatrixInverse.copy(this.reflCamera.projectionMatrix).invert();
-        this.reflCamera.matrixWorldNeedsUpdate = true;
+        this.reflCamera.updateMatrixWorld(true);
       }
 
       renderIntoReflection(scene, camera, hiddenObjects = []) {
