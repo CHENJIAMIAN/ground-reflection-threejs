@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Three.js GroundReflection</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #eef2f6;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #17202a;
+    }
+
+    #app {
+      position: fixed;
+      inset: 0;
+    }
+
+    .panel {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      width: min(320px, calc(100vw - 32px));
+      padding: 12px;
+      border: 1px solid rgba(21, 31, 42, 0.14);
+      border-radius: 8px;
+      background: rgba(250, 252, 255, 0.86);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 12px 34px rgba(28, 40, 54, 0.12);
+    }
+
+    .panel h1 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 108px 1fr 44px;
+      gap: 10px;
+      align-items: center;
+      min-height: 32px;
+      font-size: 12px;
+    }
+
+    .row + .row {
+      margin-top: 8px;
+    }
+
+    .row label {
+      color: #435160;
+    }
+
+    .row output {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: #23303d;
+    }
+
+    input[type="range"] {
+      width: 100%;
+    }
+
+    .toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 13px;
+    }
+
+    .hint {
+      margin-top: 10px;
+      color: #5c6875;
+      font-size: 11px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <section class="panel">
+    <h1>GroundReflection</h1>
+    <label class="toggle">
+      <input id="enabled" type="checkbox" checked />
+      <span>地面反射</span>
+    </label>
+    <div class="row">
+      <label for="alpha">alpha</label>
+      <input id="alpha" type="range" min="0" max="1" step="0.01" value="0.30" />
+      <output id="alphaOut">0.30</output>
+    </div>
+    <div class="row">
+      <label for="blur">blurRadius</label>
+      <input id="blur" type="range" min="0" max="8" step="0.1" value="2.0" />
+      <output id="blurOut">2.0</output>
+    </div>
+    <div class="row">
+      <label for="fade">fadeAngle</label>
+      <input id="fade" type="range" min="0" max="20" step="0.5" value="10" />
+      <output id="fadeOut">10°</output>
+    </div>
+    <p class="hint">镜像相机离屏渲染到 inTarget，模糊后先合成背景，再用远平面全屏 quad 输出。</p>
+  </section>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const app = document.querySelector('#app');
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0xeef2f6, 1);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    app.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xeef2f6);
+    scene.fog = new THREE.Fog(0xeef2f6, 28, 88);
+
+    const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 120);
+    camera.position.set(-0.39782999296323274, 1.4447850321919051, 11.34415866975385);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(-2.382308398469717, 0.4626545154614337, -0.8128256311178307);
+    controls.enableDamping = true;
+    controls.maxPolarAngle = Math.PI * 0.49;
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb7c2cf, 1.6);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 3.0);
+    sun.position.set(7, 10, 4);
+    scene.add(sun);
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(34, 34),
+      new THREE.MeshStandardMaterial({
+        color: 0xd8dde3,
+        roughness: 0.74,
+        metalness: 0.02,
+        depthWrite: false
+      })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.renderOrder = -10;
+    scene.add(floor);
+
+    const objectRoot = new THREE.Group();
+    scene.add(objectRoot);
+
+    const red = new THREE.MeshStandardMaterial({ color: 0xd44a3a, roughness: 0.35, metalness: 0.05 });
+    const blue = new THREE.MeshStandardMaterial({ color: 0x2f6fb2, roughness: 0.28, metalness: 0.18 });
+    const green = new THREE.MeshStandardMaterial({ color: 0x37a36b, roughness: 0.45, metalness: 0.04 });
+    const metal = new THREE.MeshStandardMaterial({ color: 0xbec8d3, roughness: 0.18, metalness: 0.75 });
+
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 2.2), red);
+    box.position.set(-3.2, 1.1, 0.2);
+    objectRoot.add(box);
+
+    const cuboid = new THREE.Mesh(new THREE.BoxGeometry(1.6, 3.4, 1.2), green.clone());
+    cuboid.position.set(-1.0, 1.7, 1.8);
+    objectRoot.add(cuboid);
+
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(1.3, 48, 28), blue);
+    sphere.position.set(0.4, 1.3, -1.4);
+    objectRoot.add(sphere);
+
+    const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.92, 0.26, 140, 18), metal);
+    knot.position.set(3.4, 1.4, 0.8);
+    objectRoot.add(knot);
+
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(1.1, 2.8, 40), green);
+    cone.position.set(1.8, 1.4, 2.4);
+    objectRoot.add(cone);
+
+    const grid = new THREE.GridHelper(34, 34, 0x9ca8b4, 0xc7cfd8);
+    grid.position.y = 0.004;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.42;
+    grid.material.depthWrite = false;
+    scene.add(grid);
+
+    class FullScreenPass {
+      constructor(material) {
+        this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        this.scene = new THREE.Scene();
+        this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+        this.mesh.frustumCulled = false;
+        this.scene.add(this.mesh);
+      }
+
+      render(renderer, target = null) {
+        renderer.setRenderTarget(target);
+        renderer.render(this.scene, this.camera);
+      }
+    }
+
+    function renderSingleObjectToTarget(renderer, target, camera, object) {
+      const tempScene = new THREE.Scene();
+      const oldAutoClear = renderer.autoClear;
+      tempScene.add(object);
+      renderer.setRenderTarget(target);
+      renderer.autoClear = false;
+      renderer.render(tempScene, camera);
+      renderer.autoClear = oldAutoClear;
+      tempScene.remove(object);
+    }
+
+    const gaussianVertShader = `
+      varying vec2 vUv;
+      void main() {
+      #if defined(HORIZONTAL) && defined(FLIP_UV)
+          vUv = vec2(uv.x, 1.0-uv.y);
+      #else
+          vUv = vec2(uv.x, uv.y);
+      #endif
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+
+    const gaussianFragShader = `
+      uniform sampler2D tDiffuse;
+      uniform vec4 uColor;
+      varying vec2 vUv;
+      #ifdef HORIZONTAL
+      #define GET_UV(X) vec2(vUv.x + KERNEL_SCALE_H*(X), vUv.y)
+      #else
+      #define GET_UV(Y) vec2(vUv.x, vUv.y + KERNEL_SCALE_V*(Y))
+      #endif
+      #define PI 3.14159265358979
+      #define SIGMA ((KERNEL_RADIUS+KERNEL_RADIUS+1.0) / 6.0)
+      #define SIGMASQ2 (2.0 * SIGMA * SIGMA)
+      #define GAUSSIAN(X) ( (1.0 / sqrt(PI * SIGMASQ2)) * exp(-(X)*(X)/SIGMASQ2) )
+      void main() {
+          vec4 texColSum = vec4(0.0);
+          float gaussSum = 0.0;
+          for (float x=-KERNEL_RADIUS; x<=KERNEL_RADIUS; x+=1.0) {
+              float gauss = GAUSSIAN(x);
+              vec4 texCol = texture2D(tDiffuse, GET_UV(x));
+          #ifdef HAS_ALPHA
+              texCol.rgb *= texCol.a;
+          #endif
+              texColSum += texCol * gauss;
+              gaussSum += gauss;
+          }
+      #ifdef HAS_ALPHA
+          texColSum.rgb /= (texColSum.a == 0.0 ? 0.0001 : texColSum.a);
+      #endif
+      #ifdef HORIZONTAL
+          gl_FragColor = texColSum/gaussSum;
+      #else
+          gl_FragColor = texColSum/gaussSum * uColor;
+      #endif
+      }
+    `;
+
+    const backgroundVertShader = `
+      uniform vec3 color1;
+      uniform vec3 color2;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      void main() {
+          if (uv.y == 0.0)
+              vColor = color2;
+          else
+              vColor = color1;
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+      }
+    `;
+
+    const backgroundFragShader = `
+      varying vec3 vColor;
+      uniform float opacity;
+      void main() {
+          gl_FragColor = vec4(vColor, opacity);
+      }
+    `;
+
+    const groundReflectionDrawFragmentShader = `
+      uniform sampler2D tDiffuse;
+      uniform mat4 cameraWorldMatrix;
+      uniform mat4 invProjectionMatrix;
+      uniform mat4 reflectionViewProjectionMatrix;
+      uniform vec3 cameraWorldPosition;
+      uniform vec3 groundNormal;
+      uniform float groundConstant;
+      varying vec2 vUv;
+      void main() {
+          vec2 ndc = vUv * 2.0 - 1.0;
+          vec4 farClip = vec4(ndc, 1.0, 1.0);
+          vec4 farView = invProjectionMatrix * farClip;
+          farView /= farView.w;
+
+          vec3 farWorld = (cameraWorldMatrix * vec4(farView.xyz, 1.0)).xyz;
+          vec3 rayDir = normalize(farWorld - cameraWorldPosition);
+          float denom = dot(rayDir, groundNormal);
+          if (abs(denom) < 0.00001) discard;
+
+          float t = -(dot(cameraWorldPosition, groundNormal) + groundConstant) / denom;
+          if (t <= 0.0) discard;
+
+          vec3 hitWorld = cameraWorldPosition + rayDir * t;
+          vec4 reflectionClip = reflectionViewProjectionMatrix * vec4(hitWorld, 1.0);
+          vec2 reflNdc = reflectionClip.xy / max(reflectionClip.w, 0.00001);
+          vec2 reflUv = reflNdc * 0.5 + 0.5;
+          if (reflUv.x < 0.0 || reflUv.x > 1.0 || reflUv.y < 0.0 || reflUv.y > 1.0) discard;
+
+          vec4 texel = texture2D(tDiffuse, reflUv);
+          if (texel.a <= 0.001) discard;
+          gl_FragColor = texel;
+      }
+    `;
+
+    class GroundReflection {
+      constructor(renderer, width, height, params = {}) {
+        this.renderer = renderer;
+        this.width = width || 512;
+        this.height = height || 512;
+        this.inTarget = null;
+        this.outTarget = null;
+        this.blurTarget = null;
+        this.reflCamera = null;
+        this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        this.groundCenter = new THREE.Vector3();
+        this.isGroundCulled = false;
+        this.params = {
+          color: new THREE.Color(1, 1, 1),
+          alpha: 1,
+          texScale: 0.5,
+          blurRadius: 0,
+          blurTexScale: 0.5,
+          fadeAngle: 0,
+          ...params
+        };
+
+        this.blurHMaterial = new THREE.ShaderMaterial({
+          uniforms: {
+            tDiffuse: { value: null },
+            uColor: { value: new THREE.Vector4(1, 1, 1, this.params.alpha) }
+          },
+          defines: {
+            HORIZONTAL: 1,
+            KERNEL_RADIUS: '4.0',
+            KERNEL_SCALE_H: '0.0'
+          },
+          vertexShader: gaussianVertShader,
+          fragmentShader: gaussianFragShader,
+          transparent: true,
+          depthTest: false,
+          depthWrite: false,
+          blending: THREE.NoBlending
+        });
+
+        this.blurVMaterial = this.blurHMaterial.clone();
+        delete this.blurVMaterial.defines.HORIZONTAL;
+        this.blurVMaterial.defines.KERNEL_SCALE_V = '0.0';
+
+        this.clearMaterial = new THREE.ShaderMaterial({
+          uniforms: {
+            color1: { value: new THREE.Vector3(0xd9 / 255, 0xe4 / 255, 0xef / 255) },
+            color2: { value: new THREE.Vector3(0xf2 / 255, 0xec / 255, 0xe3 / 255) },
+            opacity: { value: 1.0 },
+          },
+          vertexShader: backgroundVertShader,
+          fragmentShader: backgroundFragShader,
+          transparent: false,
+          depthTest: false,
+          depthWrite: false,
+          blending: THREE.NoBlending
+        });
+
+        this.drawMaterial = new THREE.ShaderMaterial({
+          uniforms: {
+            tDiffuse: { value: null },
+            cameraWorldMatrix: { value: new THREE.Matrix4() },
+            invProjectionMatrix: { value: new THREE.Matrix4() },
+            reflectionViewProjectionMatrix: { value: new THREE.Matrix4() },
+            cameraWorldPosition: { value: new THREE.Vector3() },
+            groundNormal: { value: new THREE.Vector3(0, 1, 0) },
+            groundConstant: { value: 0 },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = vec4(position.xy, 0.0, 1.0);
+            }
+          `,
+          fragmentShader: groundReflectionDrawFragmentShader,
+          transparent: true,
+          depthTest: true,
+          depthWrite: false,
+          blending: THREE.NoBlending
+        });
+
+        this.blurHPass = new FullScreenPass(this.blurHMaterial);
+        this.blurVPass = new FullScreenPass(this.blurVMaterial);
+        this.clearPass = new FullScreenPass(this.clearMaterial);
+        this.drawPass = new FullScreenPass(this.drawMaterial);
+        this.drawPass.scene.position.z = -0.999999;
+        this.setSize(this.width, this.height);
+      }
+
+      setTransform(center, upDir) {
+        this.groundCenter.copy(center);
+        this.groundPlane.normal.copy(upDir).normalize();
+        this.groundPlane.constant = -center.dot(this.groundPlane.normal);
+      }
+
+      setSize(width, height) {
+        this.width = width;
+        this.height = height;
+        this.cleanupTargets();
+
+        const w = Math.max(1, Math.floor(width * this.params.texScale));
+        const h = Math.max(1, Math.floor(height * this.params.texScale));
+        const bw = Math.max(1, Math.floor(w * this.params.blurTexScale));
+        const bh = Math.max(1, Math.floor(h * this.params.blurTexScale));
+        const opts = {
+          magFilter: THREE.LinearFilter,
+          minFilter: THREE.LinearFilter,
+          format: THREE.RGBAFormat,
+          colorSpace: THREE.SRGBColorSpace,
+          depthBuffer: true,
+          stencilBuffer: false
+        };
+
+        this.inTarget = new THREE.WebGLRenderTarget(w, h, opts);
+        this.inTarget.name = 'GroundReflection inTarget';
+        this.inTarget.texture.name = 'GroundReflection inTexture';
+
+        this.blurTarget = new THREE.WebGLRenderTarget(bw, bh, { ...opts, depthBuffer: false });
+        this.blurTarget.name = 'GroundReflection blurTarget';
+        this.blurTarget.texture.name = 'GroundReflection blurTexture';
+
+        this.outTarget = new THREE.WebGLRenderTarget(w, h, { ...opts, depthBuffer: false });
+        this.outTarget.name = 'GroundReflection outTarget';
+        this.outTarget.texture.name = 'GroundReflection outTexture';
+
+        this.blurHMaterial.defines.KERNEL_SCALE_H = (1.0 / bw).toString();
+        this.blurVMaterial.defines.KERNEL_SCALE_V = (1.0 / bh).toString();
+        this.blurHMaterial.needsUpdate = true;
+        this.blurVMaterial.needsUpdate = true;
+      }
+
+      cleanupTargets() {
+        this.inTarget?.dispose();
+        this.blurTarget?.dispose();
+        this.outTarget?.dispose();
+      }
+
+      setAlpha(alpha) {
+        this.params.alpha = alpha;
+        this.blurHMaterial.uniforms.uColor.value.w = alpha;
+        this.blurVMaterial.uniforms.uColor.value.w = alpha;
+      }
+
+      setBlurRadius(radius) {
+        this.params.blurRadius = radius;
+        const scaleH = Math.max(radius, 0.0001) / Math.max(1, this.blurTarget?.width || 1);
+        const scaleV = Math.max(radius, 0.0001) / Math.max(1, this.blurTarget?.height || 1);
+        this.blurHMaterial.defines.KERNEL_SCALE_H = scaleH.toString();
+        this.blurVMaterial.defines.KERNEL_SCALE_V = scaleV.toString();
+        this.blurHMaterial.needsUpdate = true;
+        this.blurVMaterial.needsUpdate = true;
+      }
+
+      setFadeAngle(rad) {
+        this.params.fadeAngle = rad;
+      }
+
+      getReflectionMatrix(plane) {
+        const n = plane.normal;
+        const c = plane.constant;
+        return new THREE.Matrix4().set(
+          1 - 2 * n.x * n.x, -2 * n.y * n.x, -2 * n.x * n.z, -2 * c * n.x,
+          -2 * n.x * n.y, 1 - 2 * n.y * n.y, -2 * n.y * n.z, -2 * c * n.y,
+          -2 * n.x * n.z, -2 * n.y * n.z, 1 - 2 * n.z * n.z, -2 * c * n.z,
+          0, 0, 0, 1
+        );
+      }
+
+      updateCamera(camera) {
+        const camTarget = this.groundCenter;
+        const camDir = camera.position.clone().sub(camTarget).normalize();
+        const camAngle = Math.PI / 2 - camDir.angleTo(this.groundPlane.normal);
+        this.isGroundCulled = camAngle < 0;
+        if (this.isGroundCulled) return;
+
+        let alpha = this.params.alpha;
+        if (this.params.fadeAngle > 0) {
+          const fadeAmount = Math.min(this.params.fadeAngle, camAngle) / this.params.fadeAngle;
+          alpha *= THREE.MathUtils.clamp(fadeAmount, 0, 1);
+        }
+
+        this.blurHMaterial.uniforms.uColor.value.set(
+          this.params.color.r,
+          this.params.color.g,
+          this.params.color.b,
+          alpha
+        );
+        this.blurVMaterial.uniforms.uColor.value.copy(this.blurHMaterial.uniforms.uColor.value);
+
+        const reflectionMatrix = this.getReflectionMatrix(this.groundPlane);
+        this.reflCamera = camera.clone();
+        this.reflCamera.updateMatrix();
+        this.reflCamera.applyMatrix4(reflectionMatrix);
+        this.reflCamera.projectionMatrix.copy(camera.projectionMatrix);
+        this.reflCamera.projectionMatrix.elements[5] *= -1;
+        this.reflCamera.projectionMatrixInverse.copy(this.reflCamera.projectionMatrix).invert();
+        this.reflCamera.matrixWorldNeedsUpdate = true;
+      }
+
+      renderIntoReflection(scene, camera, hiddenObjects = []) {
+        this.updateCamera(camera);
+        if (this.isGroundCulled) return;
+
+        const oldTarget = this.renderer.getRenderTarget();
+        const oldClear = this.renderer.getClearColor(new THREE.Color());
+        const oldAlpha = this.renderer.getClearAlpha();
+        const oldXr = this.renderer.xr.enabled;
+        const hiddenState = hiddenObjects.map((object) => [object, object.visible]);
+
+        this.renderer.xr.enabled = false;
+        hiddenObjects.forEach((object) => { object.visible = false; });
+        this.renderer.setRenderTarget(this.inTarget);
+        this.renderer.setClearColor(0xeef2f6, 0);
+        this.renderer.clear(true, true, false);
+        this.renderer.render(scene, this.reflCamera);
+
+        hiddenState.forEach(([object, visible]) => { object.visible = visible; });
+        this.renderer.xr.enabled = oldXr;
+        this.renderer.setClearColor(oldClear, oldAlpha);
+        this.renderer.setRenderTarget(oldTarget);
+      }
+
+      postprocess() {
+        if (this.isGroundCulled) return;
+
+        const blurRadius = Math.max(this.params.blurRadius, 0.0001);
+
+        this.blurHMaterial.uniforms.tDiffuse.value = this.inTarget.texture;
+        this.blurHPass.render(this.renderer, this.blurTarget);
+
+        const oldTarget = this.renderer.getRenderTarget();
+        const oldClear = this.renderer.getClearColor(new THREE.Color());
+        const oldAlpha = this.renderer.getClearAlpha();
+        this.clearPass.render(this.renderer, this.outTarget);
+
+        this.blurVMaterial.uniforms.tDiffuse.value = this.blurTarget.texture;
+        this.blurVMaterial.blending = THREE.NormalBlending;
+        this.blurVPass.render(this.renderer, this.outTarget);
+
+        this.renderer.setClearColor(oldClear, oldAlpha);
+        this.renderer.setRenderTarget(oldTarget);
+      }
+
+      renderGroundShadow(camera, shadowObject) {
+        if (this.isGroundCulled || !shadowObject) return;
+
+        const oldTarget = this.renderer.getRenderTarget();
+        const oldXr = this.renderer.xr.enabled;
+        this.renderer.xr.enabled = false;
+        renderSingleObjectToTarget(this.renderer, this.outTarget, camera, shadowObject);
+        this.renderer.xr.enabled = oldXr;
+        this.renderer.setRenderTarget(oldTarget);
+      }
+
+      renderReflection(camera, target = null) {
+        if (this.isGroundCulled) return;
+
+        const gl = this.renderer.getContext();
+        const oldAutoClear = this.renderer.autoClear;
+        this.renderer.autoClear = false;
+        this.drawMaterial.uniforms.tDiffuse.value = this.outTarget.texture;
+        this.drawMaterial.uniforms.cameraWorldMatrix.value.copy(camera.matrixWorld);
+        this.drawMaterial.uniforms.invProjectionMatrix.value.copy(camera.projectionMatrixInverse);
+        this.drawMaterial.uniforms.reflectionViewProjectionMatrix.value
+          .multiplyMatrices(this.reflCamera.projectionMatrix, this.reflCamera.matrixWorldInverse);
+        this.drawMaterial.uniforms.cameraWorldPosition.value.setFromMatrixPosition(camera.matrixWorld);
+        this.drawMaterial.uniforms.groundNormal.value.copy(this.groundPlane.normal);
+        this.drawMaterial.uniforms.groundConstant.value = this.groundPlane.constant;
+
+        // 与 Autodesk Viewer 源码思路一致：把屏幕 quad 的深度范围压到 0.999999..1，
+        // 让已有模型深度挡住反射，只在远处背景/地面区域合成。
+        gl.depthRange(0.999999, 1.0);
+        this.drawPass.render(this.renderer, target);
+        gl.depthRange(0.0, 1.0);
+
+        this.renderer.autoClear = oldAutoClear;
+      }
+
+      render(scene, camera, hiddenObjects = [], shadowObject = null) {
+        this.renderIntoReflection(scene, camera, hiddenObjects);
+        this.postprocess();
+        this.renderGroundShadow(camera, shadowObject);
+        this.renderReflection(camera, null);
+      }
+    }
+
+    const reflection = new GroundReflection(renderer, window.innerWidth, window.innerHeight);
+    reflection.setTransform(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
+
+    function createSoftShadowTexture(size = 512) {
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createRadialGradient(
+        size * 0.5,
+        size * 0.5,
+        size * 0.08,
+        size * 0.5,
+        size * 0.5,
+        size * 0.5
+      );
+      gradient.addColorStop(0.0, 'rgba(35, 41, 48, 0.28)');
+      gradient.addColorStop(0.45, 'rgba(35, 41, 48, 0.16)');
+      gradient.addColorStop(0.78, 'rgba(35, 41, 48, 0.05)');
+      gradient.addColorStop(1.0, 'rgba(35, 41, 48, 0.0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, size, size);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      return texture;
+    }
+
+    const softShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(16, 11),
+      new THREE.MeshBasicMaterial({
+        map: createSoftShadowTexture(),
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        opacity: 0.95
+      })
+    );
+    softShadow.rotation.x = -Math.PI / 2;
+    softShadow.position.set(0.5, 0.006, 0.2);
+    softShadow.renderOrder = -9;
+    const controlsMap = {
+      enabled: document.querySelector('#enabled'),
+      alpha: document.querySelector('#alpha'),
+      blur: document.querySelector('#blur'),
+      fade: document.querySelector('#fade'),
+      alphaOut: document.querySelector('#alphaOut'),
+      blurOut: document.querySelector('#blurOut'),
+      fadeOut: document.querySelector('#fadeOut')
+    };
+
+    controlsMap.enabled.checked = true;
+    controlsMap.alpha.value = '1.0';
+    controlsMap.blur.value = '0.0';
+    controlsMap.fade.value = '0';
+
+    function syncControls() {
+      const alpha = Number(controlsMap.alpha.value);
+      const blur = Number(controlsMap.blur.value);
+      const fadeDeg = Number(controlsMap.fade.value);
+      reflection.setAlpha(alpha);
+      reflection.setBlurRadius(blur);
+      reflection.setFadeAngle(THREE.MathUtils.degToRad(fadeDeg));
+      controlsMap.alphaOut.value = alpha.toFixed(2);
+      controlsMap.blurOut.value = blur.toFixed(1);
+      controlsMap.fadeOut.value = `${fadeDeg.toFixed(fadeDeg % 1 ? 1 : 0)}°`;
+    }
+
+    for (const el of [controlsMap.alpha, controlsMap.blur, controlsMap.fade]) {
+      el.addEventListener('input', syncControls);
+    }
+    syncControls();
+
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      reflection.setSize(w, h);
+    });
+
+    const startTime = performance.now();
+    window.__groundReflectionDemo = {
+      THREE,
+      renderer,
+      scene,
+      camera,
+      controls,
+      reflection,
+      objects: { floor, grid, box, cuboid, sphere, knot, cone, objectRoot, softShadow }
+    };
+
+    function animate() {
+      const t = (performance.now() - startTime) / 1000;
+      box.rotation.y = t * 0.55;
+      cuboid.rotation.y = -t * 0.32;
+      sphere.position.y = 1.35 + Math.sin(t * 1.4) * 0.28;
+      knot.rotation.x = t * 0.8;
+      knot.rotation.y = t * 0.45;
+      cone.rotation.y = -t * 0.4;
+      objectRoot.rotation.y = Math.sin(t * 0.18) * 0.08;
+      softShadow.material.opacity = 0.84 + Math.sin(t * 0.55) * 0.03;
+
+      controls.update();
+      renderer.setRenderTarget(null);
+      renderer.setClearColor(0xeef2f6, 1);
+      renderer.clear(true, true, true);
+      renderer.render(scene, camera);
+
+      if (controlsMap.enabled.checked) {
+        reflection.render(scene, camera, [floor, grid], softShadow);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
