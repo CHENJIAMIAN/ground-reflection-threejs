@@ -1,3 +1,11 @@
+[English](./README.en.md)
+
+<!-- codex-github-rules:bilingual-summary -->
+> **中文简介**：从 Autodesk Forge Viewer 提取并简化的 Three.js 地面反射演示
+>
+> **English summary**: A Three.js ground-reflection demo extracted and simplified from Autodesk Forge Viewer
+
+---
 # ground-reflection-threejs
 
 一个基于 Three.js 的地面倒影最小示例，核心实现思路提取并整理自 Autodesk Forge Viewer 的 ground reflection 方案。
